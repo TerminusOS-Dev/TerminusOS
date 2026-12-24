@@ -1,7 +1,7 @@
 #ifndef SHELL_H
 #define SHELL_H
 
-#include "../commands/cmd_nano.h"
+#include "terminus.h"
 #include <stdint.h>
 
 #define VGA_COLOR_BLACK 0
@@ -50,6 +50,7 @@ void shell_update_command();    // Обновляет команду слева
 
 // Shell Functions
 void shell_main();
+void shell_register_tty_state();
 void shell_print_prompt();
 void shell_clear_line();
 void shell_redraw();

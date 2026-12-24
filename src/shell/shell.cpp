@@ -1,18 +1,6 @@
-#include "shell.h"
-#include "../lib/screen.h"
-#include "../lib/string.h"
-#include "../lib/utils.h"
-#include "../drivers/rtc.h"
-#include "../drivers/fat32.h"
-#include "builtin.h"
-#include "../lib/scrollback.h"
-#include "../commands/cmd_registry.h"
-#include "../kernel/keyboard.h"
-#include "../lib/clipboard.h"
-
+#include "terminus.h"
 // Нужные символы из disk.h — объявляем вручную чтобы не тянуть конфликтующий disk.h
 extern uint8_t sector_buffer[512];
-extern "C" void ata_read_sector(uint32_t lba);
 
 void cmd_theme(char* name);
 
@@ -74,8 +62,7 @@ static char tab_prefix[128] = {0};
 static int  tab_prefix_start = 0;
 
 // Команды и Левенштейн теперь в cmd_registry.cpp
-#include "../commands/cmd_registry.h"
-
+#include "terminus.h"
 // ─── Status bar ──────────────────────────────────────────────────────────────
 
 void shell_init_status_bar() {
@@ -114,6 +101,7 @@ void shell_draw_status_bar() {
     if (time_len > 8) time_len = 8;
     for (int i = 0; i < time_len; i++) video_memory[right_pos + i] = bar_val | time_string[i];
 
+    video_memory[79] = bar_val | (uint16_t)('1' + tty_active()); // номер терминала
     status_bar_dirty = false;
 }
 
@@ -1038,4 +1026,28 @@ void process_command() {
     for (int i = 0; i < BUF_SIZE; i++) buffer[i] = 0;
     buf_len = 0;
     cursor_offset = 0;
+}
+
+void shell_register_tty_state() {
+    tty_register(buffer, sizeof(buffer));
+    tty_register(&buf_len, sizeof(buf_len));
+    tty_register(&cursor_offset, sizeof(cursor_offset));
+    tty_register(current_path, sizeof(current_path));
+    tty_register(history, sizeof(history));
+    tty_register(&history_count, sizeof(history_count));
+    tty_register(&history_index, sizeof(history_index));
+    tty_register(&last_cursor_x, sizeof(last_cursor_x));
+    tty_register(&last_cursor_y, sizeof(last_cursor_y));
+    tty_register(last_executed_command, sizeof(last_executed_command));
+    tty_register(time_string, sizeof(time_string));
+    tty_register(&status_bar_dirty, sizeof(status_bar_dirty));
+    tty_register(&prompt_start_row, sizeof(prompt_start_row));
+    tty_register(&sel_anchor, sizeof(sel_anchor));
+    tty_register(&scroll_view, sizeof(scroll_view));
+    tty_register(live_save, sizeof(live_save));
+    tty_register(tab_matches, sizeof(tab_matches));
+    tty_register(&tab_match_count, sizeof(tab_match_count));
+    tty_register(&tab_match_index, sizeof(tab_match_index));
+    tty_register(tab_prefix, sizeof(tab_prefix));
+    tty_register(&tab_prefix_start, sizeof(tab_prefix_start));
 }

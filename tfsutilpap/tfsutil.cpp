@@ -16,16 +16,20 @@
 #include <algorithm>
 #include <cerrno>
 
-// ── Cross-platform headers & directory handling ──────────────────────────────
+// ── Cross-platform headers & 64-bit file seek ────────────────────────────────
 #ifdef _WIN32
     #include <direct.h>
     #include <io.h>
     #define make_dir(path) _mkdir(path)
+    #define fseek64(f, off, whence) _fseeki64(f, (long long)(off), whence)
+    #define ftell64(f) _ftelli64(f)
 #else
     #include <sys/stat.h>
     #include <unistd.h>
     #include <fcntl.h>
     #define make_dir(path) mkdir(path, 0755)
+    #define fseek64(f, off, whence) fseeko(f, (off_t)(off), whence)
+    #define ftell64(f) ftello(f)
 #endif
 
 // ── constants matching fat32.h ───────────────────────────────────────────────
@@ -98,9 +102,9 @@ struct Image {
             fprintf(stderr, "cannot open %s: %s\n", path, strerror(errno));
             return false;
         }
-        fseek(f, 0, SEEK_END);
-        size_bytes = (uint64_t)ftell(f);
-        fseek(f, 0, SEEK_SET);
+        fseek64(f, 0, SEEK_END);
+        size_bytes = (uint64_t)ftell64(f);
+        fseek64(f, 0, SEEK_SET);
         total_sectors = (uint32_t)(size_bytes / BYTES_PER_SECTOR);
         return load_header();
     }
@@ -115,7 +119,6 @@ struct Image {
             if (hdr.total_disk_sectors)
                 total_sectors = hdr.total_disk_sectors;
         } else {
-            // old scheme without header — fixed 512 SPF
             has_tfs_header = false;
             sectors_per_fat = DEFAULT_SPF;
         }
@@ -125,20 +128,22 @@ struct Image {
     }
 
     bool read_sector(uint32_t lba, uint8_t* buf) {
-        if ((uint64_t)lba * BYTES_PER_SECTOR + BYTES_PER_SECTOR > size_bytes) {
+        uint64_t off = (uint64_t)lba * BYTES_PER_SECTOR;
+        if (off + BYTES_PER_SECTOR > size_bytes) {
             memset(buf, 0, BYTES_PER_SECTOR);
             return false;
         }
-        fseek(f, (long)lba * BYTES_PER_SECTOR, SEEK_SET);
+        fseek64(f, off, SEEK_SET);
         return fread(buf, 1, BYTES_PER_SECTOR, f) == BYTES_PER_SECTOR;
     }
 
     bool write_sector(uint32_t lba, const uint8_t* buf) {
-        if ((uint64_t)lba * BYTES_PER_SECTOR + BYTES_PER_SECTOR > size_bytes) {
+        uint64_t off = (uint64_t)lba * BYTES_PER_SECTOR;
+        if (off + BYTES_PER_SECTOR > size_bytes) {
             fprintf(stderr, "write beyond image size (LBA %u)\n", lba);
             return false;
         }
-        fseek(f, (long)lba * BYTES_PER_SECTOR, SEEK_SET);
+        fseek64(f, off, SEEK_SET);
         return fwrite(buf, 1, BYTES_PER_SECTOR, f) == BYTES_PER_SECTOR;
     }
 
@@ -164,20 +169,24 @@ struct Image {
         uint32_t* fat = (uint32_t*)sec;
         fat[idx] = (fat[idx] & 0xF0000000) | (value & FAT32_MASK);
         write_sector(fat_lba, sec);
-        // mirror
         if (NUMBER_OF_FATS > 1)
             write_sector(fat_lba + sectors_per_fat, sec);
     }
 
-    uint32_t find_free_cluster() {
-        for (uint32_t c = 3; c < max_cluster; c++) {
+    // Быстрый поиск с подсказки start_hint (O(N) вместо O(N^2))
+    uint32_t find_free_cluster(uint32_t start_hint = 3) {
+        if (start_hint < 3 || start_hint >= max_cluster) start_hint = 3;
+        for (uint32_t c = start_hint; c < max_cluster; c++) {
+            if (get_fat_entry(c) == FAT32_FREE)
+                return c;
+        }
+        for (uint32_t c = 3; c < start_hint; c++) {
             if (get_fat_entry(c) == FAT32_FREE)
                 return c;
         }
         return 0;
     }
 
-    // read whole file content into vector
     std::vector<uint8_t> read_file_data(uint32_t start_cluster, uint32_t file_size) {
         std::vector<uint8_t> out;
         out.reserve(file_size);
@@ -247,7 +256,7 @@ static void lfn_accumulate(const uint8_t* raw, char* buf, int* len, int bufsize)
 static std::string decode_83(const DirEntry& e) {
     std::string s;
     for (int i = 0; i < 8 && e.name[i] != ' '; i++)
-        s += (char)(e.name[i] | 0x20); // lower
+        s += (char)(e.name[i] | 0x20);
     bool has_ext = false;
     for (int i = 0; i < 3; i++) if (e.ext[i] != ' ') { has_ext = true; break; }
     if (has_ext) {
@@ -299,7 +308,7 @@ static bool needs_lfn(const char* name) {
             has_dot = true;
             continue;
         }
-        if (c >= 'a' && c <= 'z') return true; // mixed case → LFN
+        if (c >= 'a' && c <= 'z') return true;
         if (!( (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                c == '_' || c == '-' || c == '~' || c == '!' || c == '#' ||
                c == '$' || c == '%' || c == '&' || c == '\'' || c == '(' ||
@@ -347,8 +356,8 @@ static void write_lfn_chunk(uint8_t* raw, int ord, bool last, const char* name,
 struct FoundEntry {
     bool      found = false;
     DirEntry  entry{};
-    uint32_t  lba = 0;          // LBA of the short (8.3) entry
-    int       index = 0;        // index within that sector
+    uint32_t  lba = 0;
+    int       index = 0;
     std::string long_name;
     std::vector<std::pair<uint32_t, int>> all_slots;
 };
@@ -368,7 +377,7 @@ static FoundEntry find_in_dir(Image& img, uint32_t dir_cluster, const char* name
             img.read_sector(base + sec, buf);
             for (int i = 0; i < ENTRIES_PER_SECTOR; i++) {
                 DirEntry* e = (DirEntry*)(buf + i * ENTRY_SIZE);
-                if (e->name[0] == 0x00) return res; // end
+                if (e->name[0] == 0x00) return res;
                 if ((uint8_t)e->name[0] == 0xE5) {
                     lfn_len = 0;
                     pending_lfns.clear();
@@ -458,11 +467,8 @@ static std::vector<ListItem> list_dir(Image& img, uint32_t dir_cluster) {
 static bool resolve_path(Image& img, const char* path,
                          uint32_t* out_dir, std::string* out_leaf) {
     if (!path || !*path) return false;
-    uint32_t cluster;
-    int i = 0;
-    if (path[0] == '/') { cluster = ROOT_CLUSTER; i = 1; }
-    else cluster = ROOT_CLUSTER;
-
+    uint32_t cluster = ROOT_CLUSTER;
+    int i = (path[0] == '/') ? 1 : 0;
     while (path[i] == '/') i++;
 
     while (true) {
@@ -741,7 +747,7 @@ static int extract_one(Image& img, uint32_t dir_cluster, const std::string& name
     std::string outpath = outdir + "/" + (fe.long_name.empty() ? name : fe.long_name);
 
     if (fe.entry.attributes & 0x10) {
-        make_dir(outpath.c_str()); // Кроссплатформенный вызов
+        make_dir(outpath.c_str());
         auto children = list_dir(img, get_cluster(fe.entry));
         for (auto& ch : children)
             extract_one(img, get_cluster(fe.entry), ch.name, outpath);
@@ -760,7 +766,7 @@ static int extract_one(Image& img, uint32_t dir_cluster, const std::string& name
 }
 
 static int cmd_extract(Image& img, const char* path, const char* outdir) {
-    make_dir(outdir); // Кроссплатформенный вызов
+    make_dir(outdir);
     if (!path || (path[0] == '/' && path[1] == 0)) {
         auto items = list_dir(img, ROOT_CLUSTER);
         for (auto& it : items)
@@ -794,7 +800,7 @@ static int cmd_format(const char* path, uint32_t size_mb) {
         fprintf(stderr, "cannot create %s\n", path);
         return 1;
     }
-    if (fseek(f, (long)bytes - 1, SEEK_SET) != 0) {
+    if (fseek64(f, bytes - 1, SEEK_SET) != 0) {
         fprintf(stderr, "seek failed\n");
         fclose(f);
         return 1;
@@ -841,24 +847,19 @@ static int cmd_add(Image& img, const char* hostfile, const char* path) {
         fprintf(stderr, "cannot open %s\n", hostfile);
         return 1;
     }
-    fseek(in, 0, SEEK_END);
-    long fsz = ftell(in);
-    fseek(in, 0, SEEK_SET);
-    if (fsz < 0) { fclose(in); return 1; }
-    std::vector<uint8_t> data((size_t)fsz);
-    if (fsz > 0) {
-        size_t n = fread(data.data(), 1, (size_t)fsz, in);
-        if (n != (size_t)fsz) {
-            fprintf(stderr, "short read of %s\n", hostfile);
-            fclose(in);
-            return 1;
-        }
+    fseek64(in, 0, SEEK_END);
+    uint64_t fsz = (uint64_t)ftell64(in);
+    fseek64(in, 0, SEEK_SET);
+    if (fsz > 0xFFFFFFFFULL) {
+        fprintf(stderr, "file exceeds FAT32 4 GiB limit\n");
+        fclose(in);
+        return 1;
     }
-    fclose(in);
 
     uint32_t parent; std::string leaf;
     if (!resolve_path(img, path, &parent, &leaf) || leaf.empty()) {
         fprintf(stderr, "bad path\n");
+        fclose(in);
         return 1;
     }
 
@@ -866,47 +867,62 @@ static int cmd_add(Image& img, const char* hostfile, const char* path) {
     if (old.found) {
         if (old.entry.attributes & 0x10) {
             fprintf(stderr, "target is a directory\n");
+            fclose(in);
             return 1;
         }
         img.delete_cluster_chain(get_cluster(old.entry));
         delete_dir_entry(img, old);
     }
 
-    uint32_t num_clusters = ((uint32_t)fsz + CLUSTER_BYTES - 1) / CLUSTER_BYTES;
+    uint32_t num_clusters = (uint32_t)((fsz + CLUSTER_BYTES - 1) / CLUSTER_BYTES);
     if (num_clusters == 0) num_clusters = 1;
-    if (num_clusters > 4096) {
-        fprintf(stderr, "file too large for this tool\n");
+    if (num_clusters > img.max_cluster) {
+        fprintf(stderr, "file too large for this image (%u clusters needed, max %u)\n",
+                num_clusters, img.max_cluster);
+        fclose(in);
         return 1;
     }
 
     std::vector<uint32_t> clusters(num_clusters);
+    uint32_t hint = 3;
     for (uint32_t i = 0; i < num_clusters; i++) {
-        clusters[i] = img.find_free_cluster();
+        clusters[i] = img.find_free_cluster(hint);
         if (!clusters[i]) {
             fprintf(stderr, "no free clusters\n");
+            for (uint32_t j = 0; j < i; j++) img.set_fat_entry(clusters[j], FAT32_FREE);
+            fclose(in);
             return 1;
         }
         img.set_fat_entry(clusters[i], FAT32_EOC);
+        hint = clusters[i] + 1;
     }
     for (uint32_t i = 0; i + 1 < num_clusters; i++)
         img.set_fat_entry(clusters[i], clusters[i + 1]);
     img.set_fat_entry(clusters.back(), FAT32_EOC);
 
-    uint32_t remaining = (uint32_t)fsz;
-    uint32_t written = 0;
+    uint8_t cbuf[CLUSTER_BYTES];
+    uint64_t remaining = fsz;
     for (uint32_t i = 0; i < num_clusters && remaining; i++) {
-        uint32_t to_write = std::min(remaining, CLUSTER_BYTES);
-        img.write_cluster_data(clusters[i], data.data() + written, to_write);
-        written += to_write;
+        uint32_t to_write = (uint32_t)std::min<uint64_t>(remaining, CLUSTER_BYTES);
+        size_t n = fread(cbuf, 1, to_write, in);
+        if (n != to_write) {
+            fprintf(stderr, "short read of %s\n", hostfile);
+            for (auto c : clusters) img.set_fat_entry(c, FAT32_FREE);
+            fclose(in);
+            return 1;
+        }
+        img.write_cluster_data(clusters[i], cbuf, to_write);
         remaining -= to_write;
     }
+    fclose(in);
 
     if (!write_named_entry(img, parent, leaf.c_str(), 0x20, clusters[0], (uint32_t)fsz)) {
         fprintf(stderr, "no free directory slot\n");
         for (auto c : clusters) img.set_fat_entry(c, FAT32_FREE);
         return 1;
     }
-    printf("added %s → %s (%ld bytes)\n", hostfile, path, fsz);
+    printf("added %s → %s (%llu bytes, %u clusters)\n",
+           hostfile, path, (unsigned long long)fsz, num_clusters);
     return 0;
 }
 
@@ -1040,3 +1056,4 @@ int main(int argc, char** argv) {
     usage();
     return 1;
 }
+

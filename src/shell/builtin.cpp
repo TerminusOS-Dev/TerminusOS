@@ -1,29 +1,5 @@
-#include "builtin.h"
-#include "../lib/screen.h"
-#include "../kernel/keyboard.h"
-#include "../lib/cmd_settings.h"
-#include "../drivers/disk.h"
-#include "../drivers/fat32.h"
-#include "../drivers/atapi.h"
-#include "../drivers/iso9660.h"
-#include "../lib/string.h"
-#include "../lib/utils.h"
-#include "../lib/cdrom_path.h"
-#include "shell.h"
-#include "../commands/cmd_info.h"
-#include "../commands/cmd_nano.h"
-#include "../commands/cmd_help.h"
-#include "../commands/cmd_clear.h"
-#include "../commands/cmd_wc.h"
-#include "../commands/cmd_banner.h"
-#include "../commands/cmd_uptime.h"
-#include "../commands/cmd_hexdump.h"
-#include "../commands/cmd_head.h"
-#include "../commands/cmd_calc.h"
-#include "../commands/cmd_panic.h"
-#include "../drivers/rtc.h"
-
-static uint8_t cp_buffer[1024*1024]; // 1MB — раньше было 16KB, не хватало даже на небольшой disk.img
+#include "terminus.h"
+static uint8_t cp_buffer[1024*1024];
 
 int my_atoi(const char* str) {
     int res = 0;

@@ -2,21 +2,7 @@
 #define BUILTIN_H
 
 #include <stdint.h>
-#include "../commands/cmd_info.h"
-#include "../commands/cmd_nano.h"
-#include "../commands/cmd_data.h"
-#include "../commands/cmd_help.h"
-#include "../commands/cmd_clear.h"
-#include "../commands/cmd_wc.h"
-#include "../commands/cmd_banner.h"
-#include "../commands/cmd_uptime.h"
-#include "../commands/cmd_hexdump.h"
-#include "../commands/cmd_head.h"
-#include "../commands/cmd_calc.h"
-#include "../commands/cmd_panic.h"
-#include "../commands/cmd_meminfo.h"
-
-
+#include "terminus.h"
 // FAT32
 extern uint32_t current_dir_cluster; // shell
 

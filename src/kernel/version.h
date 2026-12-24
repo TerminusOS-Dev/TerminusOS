@@ -1,21 +1,24 @@
 #ifndef TERMINUS_VERSION_H
 #define TERMINUS_VERSION_H
 
+#define OS_BUILD_INFO  __DATE__ " " __TIME__
+#define BUILD_NUMBER   60
 #define OS_NAME        "TerminusOS"
-#define OS_CODENAME    "Altair"
-#define OS_VERSION     "4.9a"
-#define OS_RELEASE     "4a"
+#define OS_CODENAME    "Pulsar"
+#define OS_VERSION     "5.0p"
+#define OS_RELEASE     "5p"
 #define OS_ARCH        "i386"
+#define _STR(x)        #x
+#define STR(x)         _STR(x)
 
-#define OS_WELCOME_MSG "Welcome to " OS_NAME " " OS_VERSION " " OS_CODENAME "!"
+#define OS_WELCOME_MSG "Welcome to " OS_NAME " " OS_VERSION " " OS_CODENAME " #" STR(BUILD_NUMBER) "!"
 
 static const char* OS_UPDATES[] = {
-    "New Editor GITE (Graphic Terminus Editor)",
-    "Added BMP image viewing and edit support",
-    "Minor bug fixes in the bootloader",
-    "New version numbering scheme",
-    "Linux i386 ABI & ELF executable parsing",
-    "VBE 256-color graphics & double buffering",
+    "Preemptive multitasking & 4 virtual terminals (Ctrl+F1..F4)",
+    "16-bit color (RGB565) graphics support",
+    "Improved Linux i386/i686 ABI compatibility",
+    "Unified terminus.h header & project reorganization",
+    "1st Anniversary Release — Pulsar",
     nullptr
 };
 

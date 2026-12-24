@@ -1,117 +1,88 @@
-# 🛠 TerminusOS v4.9a "Altair" — Userspace & GITE Update
+# 🛠 TerminusOS v5.0p "Pulsar" — 1st Anniversary Release
 
-> Major release: TerminusOS can now run real ELF programs through a Linux-compatible syscall ABI, gets a graphical text editor **GITE**, a BMP image viewer, a clipboard history, and a bootloader that finally works on real hardware.
+> The biggest step so far: **preemptive multitasking**, **4 virtual terminals**, per-process virtual memory, a much deeper **Linux i386 ABI** (`fork`, `execve`, pipes, dynamic linking) and **16-bit color** graphics.
 
-> ℹ️ Versioning has changed: `0.4.7` → `4.9a`. Every release now has a codename — this one is **Altair**.
+> 🎉 This is the first anniversary release of TerminusOS. Its codename is **Pulsar**.
 
 ---
 
-## 🧩 Run Real Programs — ELF Loader & Linux ABI
+## ⚡ Preemptive Multitasking
 
-TerminusOS can now run programs that were **not written for it**. Static i386 ELF binaries (musl, and some glibc) are loaded into memory and talk to the kernel through the Linux i386 syscall ABI (`int 0x80`) — file I/O, memory (`brk`, `mmap`), time, TLS, `uname` and more. Even **BusyBox** runs.
+TerminusOS no longer runs one program at a time. A timer-driven scheduler switches between up to **16 user programs**, and each of the 4 terminals has its own shell.
 
 ```Shell
-run <program.elf>
-run -d <program.elf>     # trace every syscall
+run <program.elf> [args...]     # run in foreground
+run <program.elf> [args...] &   # run in background
+ps                              # list running programs
+kill <pid>                      # stop a program
 ```
 
-![running busybox](images/run_busybox.png)
-
-On top of the Linux ABI there are **Terminus extensions** (syscalls 1000+) that give userspace programs access to graphics, mouse and keyboard — double-buffered drawing, 256-color palette, direct backbuffer access, mouse position/buttons, a held-keys bitmask for games. A header with ready-made wrappers lives in `userspace/terminus_gfx.h`.
-
-Samples in `userspace/`:
-
-- **`raymarch_editor`** — ray-marching scene editor (spawn objects, motion modes, materials)
-- **`arh`** — a tiny system-info program
-
-#### raymarch_editor.elf
-![raymarch_editor.elf](images/userspace_raymarch.png)
-
-#### arh.elf
-![arh.elf](images/userspace_arh.png)
-
-Under the hood: extended GDT with TLS, a 100 Hz PIT timer, and a real heap with integrity checking. Press **Ctrl+C** to kill a running program.
+> Userspace (ring 3) is preempted. The kernel itself is not: it switches tasks only when it goes to sleep waiting for an interrupt.
 
 ---
 
-## ✏️ GITE — Graphic Terminus Editor
+## 🖥 4 Virtual Terminals
 
-A new **graphical text editor** for 640×480 with full mouse support. The editing engine comes from Nano, everything else is new:
+Press **`Ctrl+F1` … `Ctrl+F4`** to switch terminals. Each one has its own shell, screen and working state, so you can edit a file in one while a program runs in another. The terminal number is shown in the top-right corner.
 
-- **Tabs** — several files open at once
-- **File panel** and a **built-in terminal**, both toggleable
-- **Undo / Redo**, selection, **Find & Replace**, **Go to line**, jump by word
-- **Open / Save / Save as / New file / New folder / Rename**
-- **Syntax highlighting** and a custom color theme
-- Shares the new **clipboard history** with the shell
+---
 
-```Shell
-gite [file]
+## 🐧 Much Better Linux Compatibility
+
+4.9a could run static binaries. 5.0p lets them behave like real Unix programs:
+
+- **Processes:** `fork`, `execve`, `wait4`, process IDs and signals on exit
+- **Pipes:** `pipe` / `pipe2` and descriptor duplication, so pipelines work inside BusyBox `sh`
+- **Dynamic linking:** ELF files with `PT_INTERP` (`ld-musl`, `ld-linux`) and PIE binaries
+- **Devices:** `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/fb0` and more
+- **System info:** `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/stat`, `/proc/version`, `/proc/iomem`
+
+---
+
+## 🧠 New Memory Model
+
+The kernel moved to the **higher half** with a Linux-like **3G/1G split**:
+
+| Range | Used for |
+|---|---|
+| `0x00000000 – 0xBFFFFFFF` | Userspace, private for every process |
+| `0xC0000000 – 0xF7FFFFFF` | Direct mapping of physical RAM (up to 896 MB) |
+| `0xF8000000 – 0xFBFFFFFF` | MMIO and the video framebuffer |
+
+Every program gets its own address space. The lowest pages are never mapped, so NULL pointer bugs crash the program instead of silently corrupting memory.
+
+---
+
+## 🎨 16-bit Color (RGB565)
+
+Graphics are no longer limited to 256 colors.
+
+- **`paint`** now has a 16-bit canvas and a color panel with RGB controls
+- **BMP** files: loads 8, 16 and 24-bit, saves 16-bit
+- Programs can draw directly to the screen through **`/dev/fb0`** (640×480)
+- Each terminal keeps its own frame
+
+> True color needs a **Bochs VBE** compatible video adapter (QEMU, VirtualBox). Without it, `paint` shows the closest colors from the 256-color palette.
+
+---
+
+## 🗂 Project Reorganization
+
+The source tree is now split by purpose, and a single **`terminus.h`** header (generated by `build.sh`) replaces long include lists.
+
+```
+src/
+├── bootloader/   # stage1, stage2, boot & interrupt stubs
+├── kernel/       # elf, input, memory, tty
+├── drivers/      # disk, fs, gui
+├── commands/     # gite, nano, paint, wm, utils
+├── lib/          # config, screen, utils
+└── shell/
 ```
 
-![gite editor](images/gite_main.png)
-
 ---
 
-## 🖼 BMP Viewer & Paint
-
-The new **`image`** command opens BMP pictures. The old `gui` app is now called **`paint`** and can **load and save BMP files**.
-
-```Shell
-paint otval.bmp
-image otval.bmp
-```
-
-Graphics got a full **256-color palette** (16 VGA colors, 16 greys, a 6×6×6 RGB cube, 8 extra greys), and the mouse cursor is now drawn into the backbuffer, so there is less flicker.
-
-#### paint
-![paint with bmp](images/paint_bmp.png)
-
-#### image
-![image viewer](images/image_viewer.png)
----
-
-## 📋 Clipboard History & Better Shell
-
-Press **`Win+V`** in the shell to open a **clipboard history panel** — the last 8 copied or cut entries, shared between the shell and GITE and nano, saved to disk and restored after reboot.
-
-#### in shell
-![clipboard panel shell](images/clipboard_panel_shell.png)
-
-#### in nano
-![clipboard panel nano](images/clipboard_panel_nano.png)
-
-#### in GITE
-![clipboard panel GITE](images/clipboard_panel_GITE.png)
-
-Also new in the shell:
-
-- **`Ctrl+←/→`** jump by word, **`Ctrl+Backspace`** deletes a word
-- **`Shift+←/→`** select symbol, **`Ctrl+Shift+←/→`** select word, **`Ctrl+V`** to paste **`Ctrl+C`** to copy, and **`Ctrl+X`** to cut
-- **ANSI/VT100 escape codes** are understood (cursor movement, clearing, colors) — enough for BusyBox tools
-- **`mv file /dir`** now correctly moves a file *into* a directory
-- **`meminfo`** also shows heap usage and integrity
-- **`info`** shows the version, codename and the list of updates
-
-![info command](images/info.png)
-
----
-
-## 💾 Works on Real Hardware
-
-The bootloader was reworked after testing on an old PC:
-
-- Disk is read in **CHS mode only** — Extended LBA BIOS calls hung or rebooted some machines
-- Stage 1 prints `1` → `G` → `2` while booting, so you can see where a stubborn machine stops
-- **ATA/ATAPI timeouts are much longer** — real spinning disks are slower than QEMU
-- Fixed mouse movement loss on fast flicks, and Ctrl+C detection while a program runs
-
----
-
-## 🧰 For Developers
-
-- **`tfsutil`** — host tool for TerminusOS disk images: `info`, `ls`, `cat`, `extract`, `format`, `add`, `mkdir`, `rm`
-- **`syscalls.md`** — syscall reference
+## 🔨 Build & Run
 
 ```Shell
 ./build.sh        # both ISO and disk.img
@@ -119,7 +90,9 @@ The bootloader was reworked after testing on an old PC:
 ./build.sh iso    # ISO only
 ```
 
-> Use `-m 128` or more RAM in QEMU — user programs live above 64 MB. (Better 256MB RAM)
+You need `g++` (with 32-bit support), `nasm` and `xorriso`.
+
+> Use `-m 128` or more RAM in QEMU (256 MB recommended).
 
 ---
 

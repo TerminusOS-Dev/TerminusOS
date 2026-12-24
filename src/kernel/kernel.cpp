@@ -1,25 +1,5 @@
-#include <stdint.h>
-#include <stdbool.h>
-#include "../lib/screen.h"
-#include "keyboard.h"
-#include "../shell/shell.h"
-#include "../drivers/fat32.h"
-#include "../drivers/atapi.h"
-#include "../drivers/iso9660.h"
-#include "../drivers/disk.h"
-#include "../drivers/rtc.h"
-#include "../lib/config.h"
-#include "../commands/cmd_uptime.h"
-#include "../drivers/vga_gfx.h"
-#include "../drivers/serial.h"
-#include "interrupts.h"
-#include "gdt.h"
-#include "mouse.h"
-#include "../lib/clipboard.h"
-#include "../lib/heap.h"
-#include "syscall.h"
-#include "elf_loader.h"
-#include "version.h"
+#include "terminus.h"
+
 extern "C" {
     void panic(const char* message);
 }
@@ -61,89 +41,37 @@ struct __attribute__((packed)) MultibootInfo {
     uint8_t  color_info[6];
 };
 
-extern "C" void kmain(MultibootInfo* mbi) {
-    // ─── DEBUG: serial-консоль (COM1, 0x3F8) — видна и в текстовом, и в GUI режиме ───
-    serial_init();
-    serial_write("\n[BOOT] serial up\n");
+// Инициализация x87 FPU и (если есть) SSE. После сброса CR4.OSFXSR = 0, и первая же SSE-инструкция
+// (musl/glibc memset, strlen и т.п. в современных сборках) даёт #UD.
+static void enable_fpu_sse() {
+    // CPUID доступен, если можно переключить бит ID (21) в EFLAGS
+    uint32_t f1, f2;
+    __asm__ volatile("pushfl; pop %0; mov %0, %1; xor $0x200000, %1; push %1; popfl; pushfl; pop %1; push %0; popfl"
+                     : "=&r"(f1), "=&r"(f2) :: "cc");
+    if (!((f1 ^ f2) & 0x200000u)) return;
 
-    gdt_init();
-    serial_write("[BOOT] gdt up (extended w/ TLS slots)\n");
+    uint32_t a = 1, b, c, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
 
-    // ─── ВАЖНО: init_idt() раньше нигде не вызывался -> IDT/PIC не настроены,
-    // sti не выполнялся, IRQ12 (мышь) был мёртвым кодом. Вызываем ДО mouse_init().
-    init_idt();
-    serial_write("[BOOT] IDT+PIC done\n");
+    uint32_t cr0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1u << 2);   // EM = 0
+    cr0 &= ~(1u << 3);   // TS = 0
+    cr0 |=  (1u << 1);   // MP = 1
+    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0));
+    __asm__ volatile("fninit");
 
-    // PIT @ TIMER_HZ — нужен для clock()/gettimeofday/clock_gettime (linpack и др.)
-    timer_init();
-    serial_write("[BOOT] timer up\n");
-
-    heap_init();
-    serial_write("[BOOT] heap up\n");
-
-    syscall_init();
-    serial_write("[BOOT] syscalls (int 0x80) up\n");
-
-    if (mbi && (mbi->flags & 0x1)) {
-        elf_set_mem_upper_kb(mbi->mem_upper);
-        serial_write("[BOOT] mem_upper set\n");
+    if (d & (1u << 24)) { // FXSR
+        uint32_t cr4;
+        __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= (1u << 9);                      // OSFXSR
+        if (d & (1u << 25)) cr4 |= (1u << 10); // OSXMMEXCPT, только если есть SSE
+        __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
     }
+}
 
-    // Инициализация FAT
-    // ─── Инициализация LFB из Multiboot ──────────────────────────────────────
-    // flags bit 12 = framebuffer info присутствует
-    if (mbi && (mbi->flags & (1 << 12)) && mbi->framebuffer_type == 1) {
-        vga_lfb_init(
-            (uint32_t)mbi->framebuffer_addr,
-            mbi->framebuffer_width,
-            mbi->framebuffer_height,
-            mbi->framebuffer_pitch,
-            mbi->framebuffer_bpp
-        );
-    }
-
-    // GRUB мог оставить железо в VESA/LFB-режиме — явно переключаем в текстовый
-    vga_init_text_mode();
-    ata_init();
-    fat32_init();
-    if (atapi_detect()) {
-        if (atapi_check_disk()) {
-            // Монтируем ISO 9660 — создаём виртуальную папку /cdrom
-            if (iso_mount()) {
-                println("[CDROM] Disk detected and mounted as /cdrom");
-            } else {
-                println("[CDROM] Drive found, but no readable ISO 9660 disk");
-            }
-        } else {
-            println("[CDROM] Drive found, no disk inserted");
-        }
-    }
-    rtc_init();
-    uptime_init();
-    mouse_init();
-
-    config_load();
-    shell_load_history_file();
-    clipboard_load();
-    // Очищаем экран
-    for(int i=0;i<80*25;i++) video_memory[i]=0x0F00;
-
-    uint8_t attr = get_theme_color();
-    uint16_t blank = (attr << 8) | ' ';
-    for(int i=0; i<80*25; i++) video_memory[i]=blank;
-
-    // Рисуем статус-бар
-    shell_update_time();
-    shell_draw_status_bar();
-    // Выводим приветствие
-    cursor_pos = 80;
-    println(OS_WELCOME_MSG);
-    println("Type 'help' for commands.");
-    
-    shell_print_prompt();
-    shell_init_cursor();
-
-    static int tick_counter = 0;
+static void shell_loop() {
+    int tick_counter = 0;
     
     while(1){
         uint8_t c = get_key();
@@ -311,4 +239,105 @@ extern "C" void kmain(MultibootInfo* mbi) {
                 break;
         }
     }
+}
+
+static void shell_welcome() {
+    uint16_t blank = ((uint16_t)get_theme_color() << 8) | ' ';
+    for (int i = 0; i < 80 * 25; i++) video_memory[i] = blank;
+    shell_update_time();
+    shell_draw_status_bar();
+    cursor_pos = 80;
+    println(OS_WELCOME_MSG);
+    println("Type 'help' for commands. Ctrl+F1..F4 - terminals.");
+    shell_print_prompt();
+    shell_init_cursor();
+}
+
+static void shell_task() {
+    shell_welcome();
+    shell_loop();
+}
+
+extern "C" void kmain(MultibootInfo* mbi) {
+    // ─── DEBUG: serial-консоль (COM1, 0x3F8) — видна и в текстовом, и в GUI режиме ───
+    serial_init();
+    serial_write("\n[BOOT] serial up\n");
+    enable_fpu_sse();
+
+    gdt_init();
+    task_init();
+    serial_write("[BOOT] gdt up (extended w/ TLS slots)\n");
+
+    // ─── ВАЖНО: init_idt() раньше нигде не вызывался -> IDT/PIC не настроены,
+    // sti не выполнялся, IRQ12 (мышь) был мёртвым кодом. Вызываем ДО mouse_init().
+    init_idt();
+    serial_write("[BOOT] IDT+PIC done\n");
+
+    // PIT @ TIMER_HZ — нужен для clock()/gettimeofday/clock_gettime (linpack и др.)
+    timer_init();
+    serial_write("[BOOT] timer up\n");
+
+    heap_init();
+    serial_write("[BOOT] heap up\n");
+
+    syscall_init();
+    serial_write("[BOOT] syscalls (int 0x80) up\n");
+
+    uint32_t init_mem_end = 0;
+    if (mbi && (mbi->flags & 0x1)) {
+        elf_set_mem_upper_kb(mbi->mem_upper);
+        init_mem_end = 0x100000u + mbi->mem_upper * 1024u;
+        serial_write("[BOOT] mem_upper set\n");
+    }
+    vmm_init(init_mem_end);
+    serial_write("[BOOT] vmm/paging up\n");
+
+    // Инициализация FAT
+    // ─── Инициализация LFB из Multiboot ──────────────────────────────────────
+    // flags bit 12 = framebuffer info присутствует
+    if (mbi && (mbi->flags & (1 << 12)) && mbi->framebuffer_type == 1) {
+        vga_lfb_init(
+            (uint32_t)mbi->framebuffer_addr,
+            mbi->framebuffer_width,
+            mbi->framebuffer_height,
+            mbi->framebuffer_pitch,
+            mbi->framebuffer_bpp
+        );
+    }
+
+    // GRUB мог оставить железо в VESA/LFB-режиме — явно переключаем в текстовый
+    vga_init_text_mode();
+    ata_init();
+    fat32_init();
+    if (atapi_detect()) {
+        if (atapi_check_disk()) {
+            // Монтируем ISO 9660 — создаём виртуальную папку /cdrom
+            if (iso_mount()) {
+                println("[CDROM] Disk detected and mounted as /cdrom");
+            } else {
+                println("[CDROM] Drive found, but no readable ISO 9660 disk");
+            }
+        } else {
+            println("[CDROM] Drive found, no disk inserted");
+        }
+    }
+    rtc_init();
+    uptime_init();
+    mouse_init();
+
+    config_load();
+    shell_load_history_file();
+    clipboard_load();
+    syscall_init_std_fs();
+    shell_welcome();
+
+    screen_register_tty_state();
+    vga_register_tty_state();
+    tty_register(&mouse_state, sizeof(mouse_state));
+    shell_register_tty_state();
+    tty_init();
+    ttymem_init();
+    for (int tty = 1; tty < TTY_COUNT; tty++) task_start_shell(tty, shell_task);
+
+    shell_loop();
 }

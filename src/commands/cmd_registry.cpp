@@ -1,25 +1,4 @@
-#include "cmd_registry.h"
-#include "../lib/screen.h"
-#include "../lib/string.h"
-
-// ─── Подключаем все команды ───────────────────────────────────────────────────
-#include "cmd_clear.h"
-#include "cmd_help.h"
-#include "cmd_data.h"
-#include "cmd_info.h"
-#include "cmd_nano.h"
-#include "cmd_calc.h"
-#include "cmd_wc.h"
-#include "cmd_head.h"
-#include "cmd_hexdump.h"
-#include "cmd_uptime.h"
-#include "cmd_banner.h"
-#include "cmd_panic.h"
-#include "cmd_meminfo.h"
-#include "cmd_paint.h"
-#include "cmd_widgets.h"
-#include "cmd_gite.h"
-#include "cmd_run.h"
+#include "terminus.h"
 
 // Команды из builtin (shell/builtin.h) — сигнатуры char*, не const char*
 extern void cmd_fat_check();
@@ -67,6 +46,8 @@ const CmdEntry CMD_TABLE[] = {
     { "clear",     ARG_NONE,  cmd_clear,      nullptr,                  nullptr },
     { "ls",        ARG_NONE,  cmd_ls_disk,    nullptr,                  nullptr },
     { "pwd",       ARG_NONE,  cmd_pwd,        nullptr,                  nullptr },
+    { "ps",        ARG_NONE,  cmd_ps,         nullptr,                  nullptr },
+    { "kill",      ARG_TEXT,  nullptr,        cmd_kill,                 "Usage: kill <pid>" },
     { "history",   ARG_NONE,  cmd_history,    nullptr,                  nullptr },
     { "date",      ARG_NONE,  cmd_date,       nullptr,                  nullptr },
     { "fatcheck",  ARG_NONE,  cmd_fat_check,  nullptr,                  nullptr },
@@ -81,7 +62,7 @@ const CmdEntry CMD_TABLE[] = {
     { "panic",     ARG_NONE,  cmd_panic,       nullptr,                  nullptr },
     { "paint",     ARG_OPT,   nullptr,        cmd_paint,                "paint [640]" },
     { "image", ARG_FILE, nullptr, (void(*)(const char*))cmd_image, "image <file.bmp> - view BMP" },
-    { "widgets",  ARG_OPT,   nullptr,        cmd_widgets,              "widgets [640]" },
+    { "wm",  ARG_OPT,   nullptr,        cmd_widgets,              "widgets [640]" },
 
     { "echo",      ARG_TEXT,  nullptr, [](const char* a){ println(a); }, "Usage: echo <text>" },
     { "theme",     ARG_OPT,   nullptr, wrap_theme,                       nullptr },
@@ -132,6 +113,8 @@ static int levenshtein(const char* a, const char* b) {
 // ─── Главный диспетчер ────────────────────────────────────────────────────────
 
 void cmd_dispatch(const char* buffer) {
+    // сообщаем о завершившихся фоновых задачах до и после команды
+    struct Reap { Reap() { elf_reap_background(); } ~Reap() { elf_reap_background(); } } reap;
     if (!buffer || !buffer[0]) return;
 
     // Разбиваем на cmd + args
@@ -150,6 +133,13 @@ void cmd_dispatch(const char* buffer) {
         if (strcmp(cmd, CMD_TABLE[i].name) != 0) continue;
 
         const CmdEntry& e = CMD_TABLE[i];
+
+        // У редакторов своя копия переменных на каждом терминале
+        if ((!strcmp(cmd, "nano") || !strcmp(cmd, "gite") || !strcmp(cmd, "paint") ||
+             !strcmp(cmd, "image") || !strcmp(cmd, "widgets")) && !ttymem_prepare(task_current()->tty)) {
+            println("not enough memory");
+            return;
+        }
 
         switch (e.arg_type) {
             case ARG_NONE:
